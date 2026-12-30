@@ -1,0 +1,152 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag or semver version (e.g. v1.0.1 or 1.0.1)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_VERSION="${{ inputs.version }}"
+          else
+            RAW_VERSION="${GITHUB_REF_NAME}"
+          fi
+
+          CLEAN_VERSION="${RAW_VERSION#v}"
+          CLEAN_VERSION="${CLEAN_VERSION#V}"
+          TAG="v${CLEAN_VERSION}"
+
+          if [[ "${CLEAN_VERSION}" == *-* ]]; then
+            IS_PRE="true"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.prerelease }}" = "true" ]; then
+            IS_PRE="true"
+          else
+            IS_PRE="false"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${TAG}, version=${CLEAN_VERSION}, prerelease=${IS_PRE}"
+
+      - name: Grant gradlew execute permission
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Decode optional release keystore
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.CRAFTGLASS_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.CRAFTGLASS_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.CRAFTGLASS_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.CRAFTGLASS_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/craftglass-release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured; falling back to assembleDebug."
+          fi
+
+      - name: Build release APK (signed)
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          CRAFTGLASS_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          CRAFTGLASS_STORE_PASSWORD: ${{ secrets.CRAFTGLASS_STORE_PASSWORD }}
+          CRAFTGLASS_KEY_ALIAS: ${{ secrets.CRAFTGLASS_KEY_ALIAS }}
+          CRAFTGLASS_KEY_PASSWORD: ${{ secrets.CRAFTGLASS_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease -PappVersionName=${{ steps.meta.outputs.version }} --no-daemon
+
+      - name: Build debug APK (fallback when unsigned)
+        if: steps.signing.outputs.signed != 'true'
+        run: ./gradlew :app:assembleDebug -PappVersionName=${{ steps.meta.outputs.version }} --no-daemon
+
+      - name: Package APK and SHA-256 checksum
+        id: artifact
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          OUT_DIR="${RUNNER_TEMP}/release-assets"
+          mkdir -p "$OUT_DIR"
+
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+
+          if [ ! -f "$SRC_APK" ]; then
+            echo "Expected APK not found at $SRC_APK"
+            exit 1
+          fi
+
+          APK_NAME="CraftGlass-MCServer-${TAG}.apk"
+          cp "$SRC_APK" "${OUT_DIR}/${APK_NAME}"
+
+          (
+            cd "$OUT_DIR"
+            sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+          )
+
+          SHA256_VALUE="$(awk '{print $1}' "${OUT_DIR}/${APK_NAME}.sha256")"
+          echo "apk_path=${OUT_DIR}/${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha_path=${OUT_DIR}/${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256_VALUE}" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT_DIR"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: CraftGlass MC Server ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ### 安装包校验信息
+            - **APK**: `${{ steps.artifact.outputs.apk_name }}`
+            - **SHA256**: `${{ steps.artifact.outputs.sha256 }}`
+          files: |
+            ${{ steps.artifact.outputs.apk_path }}
+            ${{ steps.artifact.outputs.sha_path }}

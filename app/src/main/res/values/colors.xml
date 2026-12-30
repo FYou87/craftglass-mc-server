@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0A1224</color>
+    <color name="craftglass_bg_dark">#0A0F1E</color>
+    <color name="craftglass_bg_light">#EEF3FA</color>
+    <color name="craftglass_accent_emerald">#34D399</color>
+    <color name="craftglass_accent_cyan">#38BDF8</color>
+    <color name="craftglass_status_running">#22C55E</color>
+    <color name="craftglass_status_starting">#F59E0B</color>
+    <color name="craftglass_status_error">#EF4444</color>
+    <color name="craftglass_status_stopped">#64748B</color>
+</resources>
