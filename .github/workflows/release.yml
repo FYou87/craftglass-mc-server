@@ -39,6 +39,9 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
 
+      - name: Use official Gradle distribution on CI
+        run: sed -i 's|https\\://mirrors.cloud.tencent.com/gradle/|https\\://services.gradle.org/distributions/|g' gradle/wrapper/gradle-wrapper.properties
+
       - name: Resolve version and tag
         id: meta
         shell: bash
