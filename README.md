@@ -59,13 +59,11 @@
    - Debug APK：`app/build/outputs/apk/debug/app-debug.apk`
    - Release APK：`app/build/outputs/apk/release/app-release.apk`
 
-4. 自定义版本号与可选签名环境变量（用于 Release 构建）：
+4. 自定义版本号构建：
 
    ```bash
    ./gradlew :app:assembleRelease -PappVersionName=1.0.1 --no-daemon
    ```
-
-   可选签名环境变量：`CRAFTGLASS_KEYSTORE_PATH`、`CRAFTGLASS_STORE_PASSWORD`、`CRAFTGLASS_KEY_ALIAS`、`CRAFTGLASS_KEY_PASSWORD`。
 
 ---
 
@@ -77,13 +75,6 @@
 git tag v1.0.1
 git push origin v1.0.1
 ```
-
-若希望发布正式签名版 Release APK，请在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 中配置以下 Secrets（未配置时工作流会自动回退构建 `assembleDebug`）：
-
-- `CRAFTGLASS_KEYSTORE_BASE64`（签名 `.jks` 文件的 Base64 编码）
-- `CRAFTGLASS_STORE_PASSWORD`
-- `CRAFTGLASS_KEY_ALIAS`
-- `CRAFTGLASS_KEY_PASSWORD`
 
 也可以在 GitHub Actions 页面手动触发 `Release APK`（`workflow_dispatch`）并填入版本号。
 
