@@ -753,8 +753,17 @@ private class UpdateDialogOverlay(
         paneContainer.maxPaneHeightPx = minOf(safeAvail, (safeAvail * 0.90f).toInt())
     }
 
+    private var modalBackdropRef: WeakReference<GlassBackdropLayout>? = null
+    private var modalFreezeActive = false
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        val backdrop = GlassBackdropLayout.findNearest(this)
+        if (backdrop != null && !modalFreezeActive) {
+            backdrop.enterModalOverlay()
+            modalBackdropRef = WeakReference(backdrop)
+            modalFreezeActive = true
+        }
         applySafeInsets(ViewCompat.getRootWindowInsets(this))
         ViewCompat.requestApplyInsets(this)
     }
@@ -764,6 +773,11 @@ private class UpdateDialogOverlay(
         ticker.stop()
         stateCollectorJob?.cancel()
         scope.cancel()
+        if (modalFreezeActive) {
+            modalFreezeActive = false
+            modalBackdropRef?.get()?.exitModalOverlay()
+            modalBackdropRef = null
+        }
         super.onDetachedFromWindow()
     }
 

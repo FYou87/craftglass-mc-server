@@ -1473,9 +1473,18 @@ private class DeployDialogOverlay(
         dismiss()
     }
 
+    private var modalBackdropRef: WeakReference<GlassBackdropLayout>? = null
+    private var modalFreezeActive = false
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         GlassConfig.addThemeListener(themeListener)
+        val backdrop = GlassBackdropLayout.findNearest(this)
+        if (backdrop != null && !modalFreezeActive) {
+            backdrop.enterModalOverlay()
+            modalBackdropRef = WeakReference(backdrop)
+            modalFreezeActive = true
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -1485,6 +1494,11 @@ private class DeployDialogOverlay(
         installJob?.cancel()
         scope.cancel()
         animating = false
+        if (modalFreezeActive) {
+            modalFreezeActive = false
+            modalBackdropRef?.get()?.exitModalOverlay()
+            modalBackdropRef = null
+        }
         super.onDetachedFromWindow()
     }
 
