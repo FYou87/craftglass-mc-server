@@ -35,6 +35,7 @@ import com.craftglass.mcserver.model.GlassStyle
 import com.craftglass.mcserver.model.ServerInstance
 import com.craftglass.mcserver.model.ServerRuntimeState
 import com.craftglass.mcserver.model.ServerStatus
+import com.craftglass.mcserver.model.TunnelProfile
 import com.craftglass.mcserver.model.UpdateCheckState
 import com.craftglass.mcserver.runtime.AppUpdateManager
 import com.craftglass.mcserver.runtime.ServerForegroundService
@@ -48,6 +49,7 @@ import com.craftglass.mcserver.ui.ServerDialogs
 import com.craftglass.mcserver.ui.ServersTabView
 import com.craftglass.mcserver.ui.SettingsTabView
 import com.craftglass.mcserver.ui.ThemeableTab
+import com.craftglass.mcserver.ui.TunnelDialogs
 import com.craftglass.mcserver.ui.UpdateDialog
 import com.craftglass.mcserver.ui.dp
 import com.craftglass.mcserver.ui.makeGlassLabel
@@ -774,6 +776,27 @@ class MainActivity : AppCompatActivity(), HostCallbacks {
             startActivity(intent)
         }.onFailure { err ->
             showToast("无法打开浏览器", err.message ?: cleaned, isError = true)
+        }
+    }
+
+    override fun openTunnelProfileDialog(editProfile: TunnelProfile?) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            TunnelDialogs.showTunnelProfileDialog(
+                activity = this,
+                editProfile = editProfile,
+                host = this,
+            )
+        }
+    }
+
+    override fun openTunnelLogsDialog() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            TunnelDialogs.showTunnelLogsDialog(
+                activity = this,
+                host = this,
+            )
         }
     }
 

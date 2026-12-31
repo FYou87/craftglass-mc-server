@@ -19,7 +19,16 @@ import com.craftglass.mcserver.model.JreDownloadProgress
 import com.craftglass.mcserver.model.JreDownloadStage
 import com.craftglass.mcserver.model.JreRuntimeInfo
 import com.craftglass.mcserver.model.JreVersion
+import com.craftglass.mcserver.model.TunnelBinaryInfo
+import com.craftglass.mcserver.model.TunnelBinaryProgress
+import com.craftglass.mcserver.model.TunnelDownloadStage
+import com.craftglass.mcserver.model.TunnelProfile
+import com.craftglass.mcserver.model.TunnelRuntimeState
+import com.craftglass.mcserver.model.TunnelStatus
 import com.craftglass.mcserver.model.UpdateCheckState
+import com.craftglass.mcserver.runtime.NetworkUtils
+import com.craftglass.mcserver.runtime.TunnelBinarySpec
+import com.craftglass.mcserver.runtime.TunnelManager
 import dev.liquidglass.components.GlassButton
 import dev.liquidglass.components.GlassButtonSize
 import dev.liquidglass.components.GlassCard
@@ -31,12 +40,14 @@ import dev.liquidglass.components.GlassTabs
 import dev.liquidglass.core.GlassConfig
 import dev.liquidglass.core.GlassIconType
 import dev.liquidglass.core.GlassMaterial
+import dev.liquidglass.core.glassHapticClick
 import dev.liquidglass.core.withAlpha
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Tab 3 — 外观设置、Android Bionic Java 运行环境 (JRE 17 / JRE 21)、下载镜像与开服默认参数.
@@ -79,6 +90,25 @@ class SettingsTabView(
     private val jreCards = LinkedHashMap<JreVersion, JreSlotViews>()
     private var latestRuntimes: Map<JreVersion, JreRuntimeInfo> = emptyMap()
     private var latestJreProgress: JreDownloadProgress? = null
+
+    // Section 2.5: Public Internet Access (IPv6 + Multi-Provider Tunneling)
+    private lateinit var addTunnelBtn: GlassButton
+    private lateinit var netPanelBox: LinearLayout
+    private lateinit var lanIpv4Pill: TextView
+    private lateinit var publicIpv6Pill: TextView
+    private lateinit var ipv6HintLabel: TextView
+    private lateinit var refreshNetBtn: GlassButton
+    private val tunnelBinarySlots = LinkedHashMap<String, TunnelBinarySlotViews>()
+    private lateinit var tunnelProfilesContainer: LinearLayout
+    private lateinit var tunnelEmptyContainer: LinearLayout
+    private lateinit var addFirstTunnelBtn: GlassButton
+    private val renderedTunnelCards = mutableListOf<TunnelProfileCardViews>()
+    private var cachedLanIpv4: String? = null
+    private var cachedPublicIpv6: String? = null
+    private var latestTunnelBinaries: Map<String, TunnelBinaryInfo> = emptyMap()
+    private var latestTunnelDownload: TunnelBinaryProgress? = null
+    private var latestTunnelProfiles: List<TunnelProfile> = emptyList()
+    private var latestTunnelRuntime: TunnelRuntimeState = TunnelRuntimeState.IDLE
 
     // Section 3: Mirror & Server Defaults
     private lateinit var mirrorSwitch: GlassSwitch
@@ -149,6 +179,9 @@ class SettingsTabView(
         // Section 2: Java 运行时环境 (JRE 17 & JRE 21)
         col.addView(buildJavaRuntimesCard())
 
+        // Section 2.5: 公网联机与内网穿透 (Public IPv6 + FRP / NPS / Custom Providers)
+        col.addView(buildPublicTunnelCard())
+
         // Section 3: 下载加速与开服默认参数
         col.addView(buildMirrorAndDefaultsCard())
 
@@ -166,6 +199,13 @@ class SettingsTabView(
 
         syncSettingsUi(app.settingsStore.current)
         refreshBatteryStatusBadge()
+        latestTunnelBinaries = app.tunnelManager.binaries.value
+        latestTunnelDownload = app.tunnelManager.downloadProgress.value
+        latestTunnelProfiles = app.tunnelManager.profiles.value
+        latestTunnelRuntime = app.tunnelManager.runtimeState.value
+        renderNetworkEndpoints()
+        renderTunnelBinarySlots()
+        renderTunnelProfiles()
         renderUpdateState(app.updateManager.checkState.value)
         applyTheme(currentDark)
     }
@@ -460,6 +500,311 @@ class SettingsTabView(
             installedActionsRow = row2,
             verifyBtn = verifyBtn,
             uninstallBtn = uninstallBtn,
+        )
+    }
+
+    private fun buildPublicTunnelCard(): GlassCard {
+        val card = makeSectionCard()
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        // Header row + "+ 添加服务商" button
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(primaryLabel("公网联机与内网穿透", 17f, bold = true))
+        titleCol.addView(
+            secondaryLabel("IPv6 公网直连 · FRP / NPS / 自定义穿透服务商", 12f).apply {
+                setPadding(0, 2.dp(context), 0, 0)
+            },
+        )
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = 8.dp(context)
+        })
+
+        addTunnelBtn = GlassButton(context).apply {
+            text = "+ 添加服务商"
+            buttonSize = GlassButtonSize.XS
+            material = GlassMaterial.TINTED
+            tintColor = CraftThemeColors.emerald(currentDark)
+            tintMix = 0.84f
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { host.openTunnelProfileDialog(null) }
+        }
+        headerRow.addView(addTunnelBtn)
+        box.addView(headerRow)
+
+        // Network endpoints mini-panel (LAN IPv4 + Public IPv6 + Refresh)
+        netPanelBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(14.dp(context), 12.dp(context), 14.dp(context), 12.dp(context))
+            clipChildren = false
+            clipToPadding = false
+        }
+        val netTopRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        netTopRow.addView(
+            primaryLabel("当前网络地址", 13.5f, bold = true),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        refreshNetBtn = GlassButton(context).apply {
+            text = "刷新"
+            buttonSize = GlassButtonSize.XS
+            shadowInsetDp = 3f
+            pull = false
+            onClick = { refreshNetworkAddressesAsync(notifyUser = true) }
+        }
+        netTopRow.addView(refreshNetBtn)
+        netPanelBox.addView(netTopRow)
+
+        val pillsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 6.dp(context), 0, 0)
+        }
+        lanIpv4Pill = makePillTag(context, "局域网 IPv4：检测中…", CraftThemeColors.cyan(currentDark), currentDark).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                glassHapticClick()
+                val ip = cachedLanIpv4
+                if (ip.isNullOrBlank()) {
+                    host.showToast("暂未检测到局域网 IPv4", "请确认已连接 Wi-Fi 或开启热点")
+                } else {
+                    val port = app.serverEngine.runtimeState.value.port
+                    host.copyToClipboard("局域网 IPv4 地址", NetworkUtils.formatHostPort(ip, port))
+                }
+            }
+        }
+        pillsRow.addView(
+            lanIpv4Pill,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = 6.dp(context)
+            },
+        )
+
+        publicIpv6Pill = makePillTag(context, "公网 IPv6：--", CraftThemeColors.emerald(currentDark), currentDark).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                glassHapticClick()
+                val ip6 = cachedPublicIpv6
+                if (!ip6.isNullOrBlank()) {
+                    val port = app.serverEngine.runtimeState.value.port
+                    host.copyToClipboard("公网 IPv6 直连地址", NetworkUtils.formatHostPort(ip6, port))
+                }
+            }
+        }
+        pillsRow.addView(publicIpv6Pill, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
+        ipv6HintLabel = mutedLabel("未检测到公网 IPv6，可使用下方内网穿透", 11.5f).apply {
+            setPadding(2.dp(context), 2.dp(context), 0, 0)
+        }
+        pillsRow.addView(ipv6HintLabel)
+        netPanelBox.addView(pillsRow)
+
+        box.addView(
+            netPanelBox,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = 10.dp(context)
+                bottomMargin = 10.dp(context)
+            },
+        )
+
+        // Built-in client binaries (frpc & npc)
+        box.addView(
+            secondaryLabel("内置穿透客户端程序（自动匹配 ${app.tunnelManager.getPrimaryAbi()}）", 12f, bold = true).apply {
+                setPadding(2.dp(context), 0, 0, 6.dp(context))
+            },
+        )
+
+        val frpcSlot = buildTunnelBinarySlot(
+            binaryKey = TunnelBinarySpec.BINARY_FRPC,
+            title = "FRP 客户端 (frpc)",
+            subtitle = "适用于标准 FRP / SakuraFrp / OpenFrp 等",
+        )
+        tunnelBinarySlots[TunnelBinarySpec.BINARY_FRPC] = frpcSlot
+        box.addView(
+            frpcSlot.container,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = 8.dp(context)
+            },
+        )
+
+        val npcSlot = buildTunnelBinarySlot(
+            binaryKey = TunnelBinarySpec.BINARY_NPC,
+            title = "NPS 客户端 (npc)",
+            subtitle = "适用于自建 NPS 服务端（vkey 密钥连接）",
+        )
+        tunnelBinarySlots[TunnelBinarySpec.BINARY_NPC] = npcSlot
+        box.addView(
+            npcSlot.container,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = 10.dp(context)
+            },
+        )
+
+        box.addView(makeDivider())
+
+        box.addView(
+            secondaryLabel("已保存的穿透服务商配置", 12.5f, bold = true).apply {
+                setPadding(2.dp(context), 6.dp(context), 0, 6.dp(context))
+            },
+        )
+
+        // Empty state guide
+        tunnelEmptyContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(8.dp(context), 10.dp(context), 8.dp(context), 6.dp(context))
+        }
+        tunnelEmptyContainer.addView(
+            mutedLabel(
+                "暂未添加内网穿透配置\n点击右上角「+ 添加服务商」即可填入自建 FRP / NPS、SakuraFrp、OpenFrp 或任意自定义穿透服务商配置。",
+                12f,
+            ).apply {
+                gravity = Gravity.CENTER
+                setLineSpacing(3f.dpF(context), 1f)
+                setPadding(0, 0, 0, 10.dp(context))
+            },
+        )
+        addFirstTunnelBtn = GlassButton(context).apply {
+            text = "+ 添加第一个穿透配置"
+            buttonSize = GlassButtonSize.SM
+            material = GlassMaterial.TINTED
+            tintColor = CraftThemeColors.emerald(currentDark)
+            tintMix = 0.82f
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { host.openTunnelProfileDialog(null) }
+        }
+        tunnelEmptyContainer.addView(addFirstTunnelBtn)
+        box.addView(tunnelEmptyContainer)
+
+        // Dynamic saved tunnel profiles container
+        tunnelProfilesContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            visibility = View.GONE
+        }
+        box.addView(
+            tunnelProfilesContainer,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        card.addView(box)
+        return card
+    }
+
+    private fun buildTunnelBinarySlot(
+        binaryKey: String,
+        title: String,
+        subtitle: String,
+    ): TunnelBinarySlotViews {
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(14.dp(context), 11.dp(context), 14.dp(context), 10.dp(context))
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val textCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(primaryLabel(title, 14f, bold = true))
+        val infoLabel = mutedLabel(subtitle, 11.5f).apply {
+            setPadding(0, 2.dp(context), 0, 0)
+        }
+        textCol.addView(infoLabel)
+        topRow.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = 8.dp(context)
+        })
+
+        val statusPill = makePillTag(context, "未安装", CraftThemeColors.textMuted(currentDark), currentDark)
+        topRow.addView(statusPill)
+        container.addView(topRow)
+
+        val progressBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 6.dp(context), 0, 2.dp(context))
+        }
+        val progressText = secondaryLabel("", 11.5f)
+        val progressTrack = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = 999f.dpF(context)
+                setColor(withAlpha(if (currentDark) Color.WHITE else Color.BLACK, 0.12f))
+            }
+        }
+        val progressFill = View(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = 999f.dpF(context)
+                setColor(CraftThemeColors.cyan(currentDark))
+            }
+        }
+        progressTrack.addView(progressFill, LayoutParams(0, LayoutParams.MATCH_PARENT))
+        progressBox.addView(progressText)
+        progressBox.addView(
+            progressTrack,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 6.dp(context)).apply {
+                topMargin = 4.dp(context)
+            },
+        )
+        container.addView(progressBox)
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 8.dp(context), 0, 0)
+        }
+        val downloadBtn = GlassButton(context).apply {
+            text = "下载"
+            buttonSize = GlassButtonSize.XS
+            material = GlassMaterial.TINTED
+            tintColor = CraftThemeColors.cyan(currentDark)
+            tintMix = 0.80f
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { downloadBuiltInTunnelBinary(binaryKey) }
+        }
+        val importBtn = GlassButton(context).apply {
+            text = "本地导入"
+            buttonSize = GlassButtonSize.XS
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { importBuiltInTunnelBinary(binaryKey) }
+        }
+        btnRow.addView(downloadBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = 6.dp(context)
+        })
+        btnRow.addView(importBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        container.addView(btnRow)
+
+        return TunnelBinarySlotViews(
+            binaryKey = binaryKey,
+            defaultSubtitle = subtitle,
+            container = container,
+            statusPill = statusPill,
+            infoLabel = infoLabel,
+            progressBox = progressBox,
+            progressText = progressText,
+            progressTrack = progressTrack,
+            progressFill = progressFill,
+            downloadBtn = downloadBtn,
+            importBtn = importBtn,
         )
     }
 
@@ -1138,6 +1483,508 @@ class SettingsTabView(
         }
     }
 
+    private fun refreshNetworkAddressesAsync(notifyUser: Boolean = false) {
+        viewScope?.launch {
+            val (lanIp, pubIp6) = withContext(Dispatchers.IO) {
+                NetworkUtils.getActiveLanIpv4Address() to NetworkUtils.getActivePublicIpv6Address()
+            }
+            cachedLanIpv4 = lanIp
+            cachedPublicIpv6 = pubIp6
+            renderNetworkEndpoints()
+            if (notifyUser) {
+                val summary = if (!pubIp6.isNullOrBlank()) {
+                    "已检测到公网 IPv6 直连地址"
+                } else {
+                    "局域网 IPv4：${lanIp ?: "未连接"}"
+                }
+                host.showToast("已刷新网络地址", summary)
+            }
+        }
+    }
+
+    private fun renderNetworkEndpoints() {
+        val port = app.serverEngine.runtimeState.value.port
+        val lanIp = cachedLanIpv4
+        lanIpv4Pill.text = if (!lanIp.isNullOrBlank()) {
+            "⧉ 局域网 IPv4：${NetworkUtils.formatHostPort(lanIp, port)}"
+        } else {
+            "局域网 IPv4：未检测到 Wi-Fi / 热点"
+        }
+        updatePillTag(lanIpv4Pill, CraftThemeColors.cyan(currentDark), currentDark)
+
+        val ip6 = cachedPublicIpv6
+        if (!ip6.isNullOrBlank()) {
+            publicIpv6Pill.text = "⧉ 公网 IPv6：${NetworkUtils.formatHostPort(ip6, port)}"
+            updatePillTag(publicIpv6Pill, CraftThemeColors.emerald(currentDark), currentDark)
+            publicIpv6Pill.visibility = View.VISIBLE
+            ipv6HintLabel.visibility = View.GONE
+        } else {
+            publicIpv6Pill.visibility = View.GONE
+            ipv6HintLabel.visibility = View.VISIBLE
+        }
+    }
+
+    private fun downloadBuiltInTunnelBinary(binaryKey: String) {
+        val settings = app.settingsStore.current
+        host.showToast("开始下载 $binaryKey", "正在连接镜像下载适配当前架构的客户端…")
+        app.appScope.launch {
+            val res = app.tunnelManager.installBuiltInBinary(
+                binaryKey = binaryKey,
+                useMirror = settings.useChinaMirror,
+                customMirrorUrl = settings.customMirrorUrl,
+            )
+            viewScope?.launch {
+                res.onSuccess {
+                    host.showToast("$binaryKey 安装完成", "现在可以直接启动对应类型的内网穿透")
+                }.onFailure { err ->
+                    host.showToast("$binaryKey 下载失败", err.message ?: "请检查网络或尝试本地导入", isError = true)
+                }
+            }
+        }
+    }
+
+    private fun importBuiltInTunnelBinary(binaryKey: String) {
+        host.launchOpenDocument(
+            arrayOf(
+                "application/gzip",
+                "application/x-gzip",
+                "application/x-xz",
+                "application/zip",
+                "application/octet-stream",
+                "*/*",
+            ),
+        ) { uri, fileName ->
+            host.showToast("正在导入 $binaryKey", fileName)
+            app.appScope.launch {
+                val res = runCatching {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("无法读取所选文件：$fileName")
+                    stream.use { input ->
+                        app.tunnelManager.importLocalBinary(
+                            binaryKeyOrProfileId = binaryKey,
+                            isCustomProfile = false,
+                            inputStream = input,
+                            fileName = fileName,
+                        ).getOrThrow()
+                    }
+                }
+                viewScope?.launch {
+                    res.onSuccess {
+                        host.showToast("$binaryKey 导入成功", "已设置可执行权限并准备就绪")
+                    }.onFailure { err ->
+                        host.showToast("$binaryKey 导入失败", err.message ?: "请确认所选为有效的可执行程序或压缩包", isError = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startOrStopTunnelProfile(profile: TunnelProfile) {
+        val runtime = latestTunnelRuntime
+        val isThisActive = runtime.profileId == profile.id && runtime.status.isActive
+        if (isThisActive) {
+            app.appScope.launch {
+                app.tunnelManager.stopTunnel()
+                viewScope?.launch {
+                    host.showToast("已停止内网穿透", profile.name)
+                }
+            }
+            return
+        }
+
+        val settings = app.settingsStore.current
+        val mcPort = app.serverEngine.runtimeState.value.port
+        host.showToast("正在启动穿透：${profile.name}", "若客户端未安装将自动下载")
+        app.appScope.launch {
+            val res = app.tunnelManager.startTunnel(
+                profile = profile,
+                activeMcPort = mcPort,
+                useMirror = settings.useChinaMirror,
+                customMirrorUrl = settings.customMirrorUrl,
+            )
+            viewScope?.launch {
+                res.onFailure { err ->
+                    host.showToast("穿透启动失败", err.message ?: "请检查参数配置与客户端程序", isError = true)
+                }
+            }
+        }
+    }
+
+    private fun confirmDeleteTunnelProfile(profile: TunnelProfile) {
+        GlassDialog.show(
+            activity = host.requireActivity(),
+            title = "删除穿透配置「${profile.name}」？",
+            description = "删除后将停止该隧道并移除其配置记录（不会删除内置 frpc/npc 程序）。",
+            confirmText = "删除",
+            cancelText = "取消",
+            onConfirm = {
+                app.appScope.launch {
+                    app.tunnelManager.deleteProfile(profile.id)
+                    viewScope?.launch {
+                        host.showToast("已删除穿透配置", profile.name)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun renderTunnelBinarySlots() {
+        val activeDl = latestTunnelDownload
+        val isAnyBusy = activeDl != null && (
+            activeDl.stage == TunnelDownloadStage.DOWNLOADING ||
+                activeDl.stage == TunnelDownloadStage.EXTRACTING ||
+                activeDl.stage == TunnelDownloadStage.VERIFYING
+            )
+
+        tunnelBinarySlots.forEach { (key, slot) ->
+            val info = latestTunnelBinaries[key]
+            val installed = info?.installed == true
+            val slotDl = activeDl?.takeIf { it.binaryKey == key }
+            val slotBusy = slotDl != null && (
+                slotDl.stage == TunnelDownloadStage.DOWNLOADING ||
+                    slotDl.stage == TunnelDownloadStage.EXTRACTING ||
+                    slotDl.stage == TunnelDownloadStage.VERIFYING
+                )
+
+            val (badgeText, badgeCol) = when {
+                slotDl?.stage == TunnelDownloadStage.DOWNLOADING -> "下载中" to CraftThemeColors.cyan(currentDark)
+                slotDl?.stage == TunnelDownloadStage.EXTRACTING -> "解压中" to CraftThemeColors.amber(currentDark)
+                slotDl?.stage == TunnelDownloadStage.VERIFYING -> "校验中" to CraftThemeColors.purple(currentDark)
+                slotDl?.stage == TunnelDownloadStage.FAILED && !installed -> "下载失败" to CraftThemeColors.red(currentDark)
+                installed -> "已安装" to CraftThemeColors.emerald(currentDark)
+                else -> "未安装" to CraftThemeColors.textMuted(currentDark)
+            }
+            slot.statusPill.text = badgeText
+            updatePillTag(slot.statusPill, badgeCol, currentDark)
+
+            slot.infoLabel.text = if (installed && info != null) {
+                val verPart = info.versionHint.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                "已就绪 (${formatBytes(info.sizeBytes)}$verPart)"
+            } else {
+                slot.defaultSubtitle
+            }
+
+            if (slotDl != null && slotDl.stage != TunnelDownloadStage.IDLE && slotDl.stage != TunnelDownloadStage.COMPLETED) {
+                slot.progressBox.visibility = View.VISIBLE
+                val pct = (slotDl.progress.coerceIn(0f, 1f) * 100).toInt()
+                slot.progressText.text = if (slotDl.stage == TunnelDownloadStage.FAILED) {
+                    "失败：${slotDl.error ?: slotDl.message}"
+                } else {
+                    "${slotDl.message} ($pct%)"
+                }
+                slot.progressText.setTextColor(
+                    if (slotDl.stage == TunnelDownloadStage.FAILED) {
+                        CraftThemeColors.red(currentDark)
+                    } else {
+                        CraftThemeColors.textSecondary(currentDark)
+                    },
+                )
+                (slot.progressFill.background as? GradientDrawable)?.setColor(
+                    if (slotDl.stage == TunnelDownloadStage.FAILED) {
+                        CraftThemeColors.red(currentDark)
+                    } else {
+                        CraftThemeColors.cyan(currentDark)
+                    },
+                )
+                val ratio = slotDl.progress.coerceIn(0f, 1f)
+                val updateW = {
+                    val tw = slot.progressTrack.width
+                    if (tw > 0) {
+                        val lp = slot.progressFill.layoutParams
+                        val targetW = (tw * ratio).toInt().coerceAtLeast(if (ratio > 0.01f) 6.dp(context) else 0)
+                        if (lp.width != targetW) {
+                            lp.width = targetW
+                            slot.progressFill.layoutParams = lp
+                        }
+                    }
+                }
+                if (slot.progressTrack.width > 0) updateW() else slot.progressTrack.post { updateW() }
+            } else {
+                slot.progressBox.visibility = View.GONE
+            }
+
+            slot.downloadBtn.text = when {
+                slotBusy -> "下载中…"
+                installed -> "重新下载"
+                else -> "下载"
+            }
+            slot.downloadBtn.isEnabled = !isAnyBusy
+            slot.importBtn.isEnabled = !isAnyBusy
+        }
+    }
+
+    private fun renderTunnelProfiles() {
+        val profiles = latestTunnelProfiles
+        if (profiles.isEmpty()) {
+            tunnelEmptyContainer.visibility = View.VISIBLE
+            tunnelProfilesContainer.visibility = View.GONE
+            tunnelProfilesContainer.removeAllViews()
+            renderedTunnelCards.clear()
+            return
+        }
+
+        tunnelEmptyContainer.visibility = View.GONE
+        tunnelProfilesContainer.visibility = View.VISIBLE
+        tunnelProfilesContainer.removeAllViews()
+        renderedTunnelCards.clear()
+
+        profiles.forEachIndexed { idx, profile ->
+            val cardViews = buildTunnelProfileRow(profile)
+            renderedTunnelCards.add(cardViews)
+            tunnelProfilesContainer.addView(
+                cardViews.container,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (idx < profiles.lastIndex) bottomMargin = 10.dp(context)
+                },
+            )
+        }
+        updateTunnelProfileCardsThemeAndState()
+    }
+
+    private fun buildTunnelProfileRow(profile: TunnelProfile): TunnelProfileCardViews {
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(14.dp(context), 12.dp(context), 14.dp(context), 11.dp(context))
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        // Top row: Name + status pill
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val nameTv = makeGlassLabel(
+            context = context,
+            text = profile.name,
+            sizeSp = 15f,
+            bold = true,
+            color = CraftThemeColors.textPrimary(currentDark),
+            maxLines = 1,
+        )
+        topRow.addView(nameTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = 8.dp(context)
+        })
+        val statusPill = makePillTag(context, "未启动", CraftThemeColors.textMuted(currentDark), currentDark)
+        topRow.addView(statusPill)
+        container.addView(topRow)
+
+        // Badges row: Provider label + optional auto-start badge
+        val badgeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 6.dp(context), 0, 4.dp(context))
+        }
+        val providerText = profile.providerLabel.ifBlank { profile.engineType.displayName }
+        val providerPill = makePillTag(context, providerText, CraftThemeColors.purple(currentDark), currentDark)
+        badgeRow.addView(
+            providerPill,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = 6.dp(context)
+            },
+        )
+        val autoStartPill = if (profile.autoStartWithServer) {
+            makePillTag(context, "随服自启", CraftThemeColors.emerald(currentDark), currentDark).also {
+                badgeRow.addView(it)
+            }
+        } else {
+            null
+        }
+        container.addView(badgeRow)
+
+        // Summary line (server address + local port)
+        val effectiveLocalPort = if (profile.followServerPort) {
+            app.serverEngine.runtimeState.value.port
+        } else {
+            profile.localPort.takeIf { it in 1..65535 } ?: 25565
+        }
+        val serverPart = if (profile.serverAddr.isNotBlank()) {
+            "节点 ${profile.serverAddr}:${profile.serverPort} · "
+        } else {
+            ""
+        }
+        val localPart = if (profile.followServerPort) "本地跟随服务端 ($effectiveLocalPort)" else "本地端口 $effectiveLocalPort"
+        val summaryTv = makeGlassLabel(
+            context = context,
+            text = "$serverPart$localPart",
+            sizeSp = 11.5f,
+            color = CraftThemeColors.textMuted(currentDark),
+            maxLines = 2,
+        ).apply { setPadding(0, 2.dp(context), 0, 6.dp(context)) }
+        container.addView(summaryTv)
+
+        // Public address tap-to-copy pill
+        val publicAddrPill = makePillTag(context, "", CraftThemeColors.cyan(currentDark), currentDark).apply {
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                glassHapticClick()
+                val runtimeAddr = latestTunnelRuntime
+                    .takeIf { it.profileId == profile.id && it.publicAddress.isNotBlank() }
+                    ?.publicAddress
+                val addr = runtimeAddr ?: TunnelManager.computeDisplayPublicAddress(profile)
+                if (addr.isNotBlank()) {
+                    host.copyToClipboard("公网穿透地址", addr)
+                }
+            }
+        }
+        container.addView(
+            publicAddrPill,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = 8.dp(context)
+            },
+        )
+
+        val errorTv = makeGlassLabel(
+            context = context,
+            text = "",
+            sizeSp = 11.5f,
+            color = CraftThemeColors.red(currentDark),
+            maxLines = 2,
+        ).apply {
+            setPadding(0, 0, 0, 6.dp(context))
+            visibility = View.GONE
+        }
+        container.addView(errorTv)
+
+        // Action row: Start/Stop | Logs | Edit | Delete
+        val actionRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val toggleBtn = GlassButton(context).apply {
+            text = "启动"
+            buttonSize = GlassButtonSize.XS
+            material = GlassMaterial.TINTED
+            tintColor = CraftThemeColors.emerald(currentDark)
+            tintMix = 0.82f
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { startOrStopTunnelProfile(profile) }
+        }
+        val logsBtn = GlassButton(context).apply {
+            text = "日志"
+            buttonSize = GlassButtonSize.XS
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { host.openTunnelLogsDialog() }
+        }
+        val editBtn = GlassButton(context).apply {
+            text = "编辑"
+            buttonSize = GlassButtonSize.XS
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { host.openTunnelProfileDialog(profile) }
+        }
+        val deleteBtn = GlassButton(context).apply {
+            text = "删除"
+            buttonSize = GlassButtonSize.XS
+            material = GlassMaterial.TINTED
+            tintColor = CraftThemeColors.red(currentDark)
+            tintMix = 0.70f
+            shadowInsetDp = 4f
+            pull = false
+            onClick = { confirmDeleteTunnelProfile(profile) }
+        }
+
+        actionRow.addView(toggleBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f).apply {
+            rightMargin = 4.dp(context)
+        })
+        actionRow.addView(logsBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            rightMargin = 4.dp(context)
+        })
+        actionRow.addView(editBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            rightMargin = 4.dp(context)
+        })
+        actionRow.addView(deleteBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f))
+        container.addView(actionRow)
+
+        return TunnelProfileCardViews(
+            profile = profile,
+            container = container,
+            nameTv = nameTv,
+            statusPill = statusPill,
+            providerPill = providerPill,
+            autoStartPill = autoStartPill,
+            summaryTv = summaryTv,
+            publicAddrPill = publicAddrPill,
+            errorTv = errorTv,
+            toggleBtn = toggleBtn,
+            deleteBtn = deleteBtn,
+        )
+    }
+
+    private fun updateTunnelProfileCardsThemeAndState() {
+        val runtime = latestTunnelRuntime
+        val isDark = currentDark
+
+        renderedTunnelCards.forEach { card ->
+            val bg = (card.container.background as? GradientDrawable) ?: GradientDrawable().also {
+                it.cornerRadius = 18f.dpF(context)
+                card.container.background = it
+            }
+            val isTarget = runtime.profileId == card.profile.id
+            val effectiveStatus = if (isTarget) runtime.status else TunnelStatus.STOPPED
+            val activeAccent = CraftThemeColors.tunnelStatusColor(effectiveStatus, isDark)
+
+            bg.setColor(withAlpha(if (isDark) Color.WHITE else Color.BLACK, if (isDark) 0.055f else 0.035f))
+            bg.setStroke(
+                1.dp(context),
+                if (effectiveStatus.isActive) withAlpha(activeAccent, 0.50f) else CraftThemeColors.divider(isDark),
+            )
+
+            card.nameTv.setTextColor(CraftThemeColors.textPrimary(isDark))
+            card.summaryTv.setTextColor(CraftThemeColors.textMuted(isDark))
+            updatePillTag(card.providerPill, CraftThemeColors.purple(isDark), isDark)
+            card.autoStartPill?.let { updatePillTag(it, CraftThemeColors.emerald(isDark), isDark) }
+
+            card.statusPill.text = CraftThemeColors.tunnelStatusLabel(effectiveStatus)
+            updatePillTag(card.statusPill, activeAccent, isDark)
+
+            val publicAddr = (if (isTarget) runtime.publicAddress else "").ifBlank {
+                TunnelManager.computeDisplayPublicAddress(card.profile)
+            }
+            if (publicAddr.isNotBlank()) {
+                card.publicAddrPill.text = "⧉ 公网：$publicAddr"
+                val addrColor = if (effectiveStatus == TunnelStatus.CONNECTED) {
+                    CraftThemeColors.emerald(isDark)
+                } else {
+                    CraftThemeColors.cyan(isDark)
+                }
+                updatePillTag(card.publicAddrPill, addrColor, isDark)
+                card.publicAddrPill.visibility = View.VISIBLE
+            } else {
+                card.publicAddrPill.visibility = View.GONE
+            }
+
+            val errMsg = if (isTarget && effectiveStatus == TunnelStatus.ERROR) runtime.errorMessage else null
+            if (!errMsg.isNullOrBlank()) {
+                card.errorTv.text = "⚠ $errMsg"
+                card.errorTv.setTextColor(CraftThemeColors.red(isDark))
+                card.errorTv.visibility = View.VISIBLE
+            } else {
+                card.errorTv.visibility = View.GONE
+            }
+
+            if (effectiveStatus.isActive) {
+                card.toggleBtn.text = if (effectiveStatus == TunnelStatus.STOPPING) "停止中" else "停止"
+                card.toggleBtn.tintColor = CraftThemeColors.amber(isDark)
+                card.toggleBtn.isEnabled = effectiveStatus != TunnelStatus.STOPPING
+            } else {
+                card.toggleBtn.text = "启动"
+                card.toggleBtn.tintColor = CraftThemeColors.emerald(isDark)
+                card.toggleBtn.isEnabled = true
+            }
+            card.deleteBtn.tintColor = CraftThemeColors.red(isDark)
+        }
+    }
+
     private fun refreshBatteryStatusBadge() {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val ignoring = runCatching { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }
@@ -1188,6 +2035,31 @@ class SettingsTabView(
                 renderUpdateState(state)
             }
         }
+        scope.launch {
+            app.tunnelManager.binaries.collect { map ->
+                latestTunnelBinaries = map
+                renderTunnelBinarySlots()
+            }
+        }
+        scope.launch {
+            app.tunnelManager.downloadProgress.collect { progress ->
+                latestTunnelDownload = progress
+                renderTunnelBinarySlots()
+            }
+        }
+        scope.launch {
+            app.tunnelManager.profiles.collect { list ->
+                latestTunnelProfiles = list
+                renderTunnelProfiles()
+            }
+        }
+        scope.launch {
+            app.tunnelManager.runtimeState.collect { state ->
+                latestTunnelRuntime = state
+                updateTunnelProfileCardsThemeAndState()
+            }
+        }
+        refreshNetworkAddressesAsync(notifyUser = false)
         refreshBatteryStatusBadge()
     }
 
@@ -1226,6 +2098,32 @@ class SettingsTabView(
         }
         renderJreSlots()
 
+        // Public tunnel & IPv6 section in-place theme update
+        addTunnelBtn.tintColor = CraftThemeColors.emerald(isDark)
+        addFirstTunnelBtn.tintColor = CraftThemeColors.emerald(isDark)
+        val netBg = (netPanelBox.background as? GradientDrawable) ?: GradientDrawable().also {
+            it.cornerRadius = 18f.dpF(context)
+            netPanelBox.background = it
+        }
+        netBg.setColor(withAlpha(if (isDark) Color.WHITE else Color.BLACK, if (isDark) 0.055f else 0.035f))
+        netBg.setStroke(1.dp(context), CraftThemeColors.divider(isDark))
+        renderNetworkEndpoints()
+
+        tunnelBinarySlots.values.forEach { slot ->
+            val bg = (slot.container.background as? GradientDrawable) ?: GradientDrawable().also {
+                it.cornerRadius = 18f.dpF(context)
+                slot.container.background = it
+            }
+            bg.setColor(withAlpha(if (isDark) Color.WHITE else Color.BLACK, if (isDark) 0.055f else 0.035f))
+            bg.setStroke(1.dp(context), CraftThemeColors.divider(isDark))
+            (slot.progressTrack.background as? GradientDrawable)?.setColor(
+                withAlpha(if (isDark) Color.WHITE else Color.BLACK, if (isDark) 0.14f else 0.09f),
+            )
+            slot.downloadBtn.tintColor = CraftThemeColors.cyan(isDark)
+        }
+        renderTunnelBinarySlots()
+        updateTunnelProfileCardsThemeAndState()
+
         mirrorSwitch.activeColor = CraftThemeColors.emerald(isDark)
         minRamValueLabel.setTextColor(CraftThemeColors.cyan(isDark))
         minRamSlider.accentColor = CraftThemeColors.cyan(isDark)
@@ -1252,5 +2150,33 @@ class SettingsTabView(
         val installedActionsRow: LinearLayout,
         val verifyBtn: GlassButton,
         val uninstallBtn: GlassButton,
+    )
+
+    private data class TunnelBinarySlotViews(
+        val binaryKey: String,
+        val defaultSubtitle: String,
+        val container: LinearLayout,
+        val statusPill: TextView,
+        val infoLabel: TextView,
+        val progressBox: LinearLayout,
+        val progressText: TextView,
+        val progressTrack: FrameLayout,
+        val progressFill: View,
+        val downloadBtn: GlassButton,
+        val importBtn: GlassButton,
+    )
+
+    private data class TunnelProfileCardViews(
+        val profile: TunnelProfile,
+        val container: LinearLayout,
+        val nameTv: TextView,
+        val statusPill: TextView,
+        val providerPill: TextView,
+        val autoStartPill: TextView?,
+        val summaryTv: TextView,
+        val publicAddrPill: TextView,
+        val errorTv: TextView,
+        val toggleBtn: GlassButton,
+        val deleteBtn: GlassButton,
     )
 }

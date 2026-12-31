@@ -15,6 +15,10 @@
 - **国内镜像与网络容错**
   - 内置 **MCIM**（Modrinth API & CDN）、**BMCLAPI**（Mojang / Fabric / Forge / NeoForge）以及 GitHub 代理镜像（`gh-proxy.com` / `ghproxy.net` / `ghfast.top` / 自定义镜像前缀），异常时自动回退官方源。
   - IPv4 优先与 DoH 容错解析、HTTP Range 断点续传与 SHA-1 / SHA-256 / SHA-512 完整性校验。
+- **公网联机与自定义内网穿透服务商**
+  - **公网 IPv6 直连**：自动识别当前网络的全球单播 IPv6 地址（过滤链路本地 / ULA / 回环地址），在服务端首页、控制台与设置页提供 `[IPv6]:端口` 一键复制。
+  - **多引擎内网穿透**：100% 由用户自主配置（无任何硬编码节点或密钥），支持 **标准 FRP (`frpc` TOML/INI)**、**FRP 参数模式（SakuraFrp / OpenFrp 等）**、**自建 NPS (`npc`)** 以及 **自定义穿透服务商**（支持直链下载或本地 SAF 导入二进制程序，启动参数支持 `{local_port}` / `{server_addr}` / `{server_port}` / `{remote_port}` / `{token}` 占位符）。
+  - 内置 `frpc` 与 `npc` 客户端一键下载（支持国内镜像加速与自动回退）、DNS 预解析防 Android Go 静态二进制查表失败、自动跟随服务端端口、随服自启、实时穿透日志查看与前台通知展示公网地址。
 - **实时控制台与服务端管理**
   - 前台保活服务（WakeLock / WifiLock + 实时状态通知 + 一键停止）、实时日志过滤与高亮、快捷指令条与 `server.properties` 可视化编辑。
   - Mod / 插件列表管理（`.jar` / `.jar.disabled` 一键启停与本地导入）、存档 / 整服 ZIP 一键备份与分享。
@@ -85,3 +89,4 @@ git push origin v1.0.1
 - Liquid Glass 视觉组件库衍生并深度优化自 **[wukuaiwu-zero/liquidglass](https://github.com/wukuaiwu-zero/liquidglass)**（MIT License）。
 - Android Bionic OpenJDK JRE 构建来自 **AngelAuraMC** 与 **PojavLauncherTeam** 开源社区。
 - 整合包与服务端元数据接口致谢 **Modrinth**、**PaperMC**、**PurpurMC**、**FabricMC**、**Minecraft Forge**、**NeoForged**、**MCIM** 与 **BMCLAPI**。
+- 内网穿透客户端二进制支持来自 **[fatedier/frp](https://github.com/fatedier/frp)** 与 **[djylb/nps](https://github.com/djylb/nps)** 开源项目。

@@ -2,6 +2,8 @@ package com.craftglass.mcserver
 
 import android.app.Application
 import com.craftglass.mcserver.model.JreVersion
+import com.craftglass.mcserver.model.ServerStatus
+import com.craftglass.mcserver.model.TunnelStatus
 import com.craftglass.mcserver.modpack.HttpHelper
 import com.craftglass.mcserver.modpack.IconDiskCache
 import com.craftglass.mcserver.modpack.MirrorEndpointResolver
@@ -14,6 +16,7 @@ import com.craftglass.mcserver.runtime.JreManager
 import com.craftglass.mcserver.runtime.MinecraftServerEngine
 import com.craftglass.mcserver.runtime.ServerInstanceRepository
 import com.craftglass.mcserver.runtime.ServerServiceBridge
+import com.craftglass.mcserver.runtime.TunnelManager
 import com.craftglass.mcserver.ui.toLiquidSurface
 import dev.liquidglass.core.GlassConfig
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +61,12 @@ class CraftGlassApp : Application() {
     lateinit var updateManager: AppUpdateManager
         private set
 
+    lateinit var tunnelManager: TunnelManager
+        private set
+
+    @Volatile
+    private var autoStartedTunnelProfileId: String? = null
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -90,7 +99,14 @@ class CraftGlassApp : Application() {
 
         // Ensure foreground-service stop notification action always reaches the active server engine
         ServerServiceBridge.onStopRequested = {
-            appScope.launch { serverEngine.stopServer() }
+            appScope.launch {
+                serverEngine.stopServer()
+                val autoId = autoStartedTunnelProfileId
+                if (autoId != null && tunnelManager.runtimeState.value.profileId == autoId) {
+                    autoStartedTunnelProfileId = null
+                    runCatching { tunnelManager.stopTunnel() }
+                }
+            }
         }
 
         modrinthClient = ModrinthClient(
@@ -116,6 +132,43 @@ class CraftGlassApp : Application() {
             context = this,
             httpClient = sharedHttp,
         )
+        tunnelManager = TunnelManager(
+            context = this,
+            httpClient = sharedHttp,
+            scope = appScope,
+        )
+
+        // Auto-start user's preferred tunnel when MC server transitions to RUNNING
+        appScope.launch {
+            var prevStatus = ServerStatus.STOPPED
+            serverEngine.runtimeState.collect { state ->
+                val becameRunning = state.status == ServerStatus.RUNNING && prevStatus != ServerStatus.RUNNING
+                val becameStopped = !state.status.isActive && prevStatus.isActive
+                prevStatus = state.status
+
+                if (becameRunning && tunnelManager.runtimeState.value.status == TunnelStatus.STOPPED) {
+                    val autoProfile = tunnelManager.findAutoStartProfile()
+                    if (autoProfile != null && tunnelManager.isBinaryInstalledForProfile(autoProfile)) {
+                        autoStartedTunnelProfileId = autoProfile.id
+                        val s = settingsStore.current
+                        runCatching {
+                            tunnelManager.startTunnel(
+                                profile = autoProfile,
+                                activeMcPort = state.port,
+                                useMirror = s.useChinaMirror,
+                                customMirrorUrl = s.customMirrorUrl,
+                            )
+                        }
+                    }
+                } else if (becameStopped) {
+                    val autoId = autoStartedTunnelProfileId
+                    if (autoId != null && tunnelManager.runtimeState.value.profileId == autoId) {
+                        autoStartedTunnelProfileId = null
+                        runCatching { tunnelManager.stopTunnel() }
+                    }
+                }
+            }
+        }
     }
 
     /**

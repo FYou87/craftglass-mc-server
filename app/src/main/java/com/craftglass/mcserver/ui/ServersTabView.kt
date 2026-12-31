@@ -18,6 +18,8 @@ import com.craftglass.mcserver.model.JreVersion
 import com.craftglass.mcserver.model.ServerInstance
 import com.craftglass.mcserver.model.ServerRuntimeState
 import com.craftglass.mcserver.model.ServerStatus
+import com.craftglass.mcserver.model.TunnelRuntimeState
+import com.craftglass.mcserver.model.TunnelStatus
 import com.craftglass.mcserver.runtime.NetworkUtils
 import dev.liquidglass.components.GlassAccordion
 import dev.liquidglass.components.GlassAccordionItem
@@ -40,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Tab 0 — "服务端" (Server Dashboard & Instance Manager).
@@ -65,6 +68,8 @@ class ServersTabView(
     private var currentInstances: List<ServerInstance> = emptyList()
     private var currentRuntime: ServerRuntimeState = ServerRuntimeState.IDLE
     private var currentRuntimes: Map<JreVersion, JreRuntimeInfo> = emptyMap()
+    private var currentTunnelState: TunnelRuntimeState = TunnelRuntimeState.IDLE
+    private var cachedPublicIpv6: String? = null
 
     // Scroll root & main vertical stack
     private val scrollView: ScrollView
@@ -82,6 +87,12 @@ class ServersTabView(
     private val heroEndpointBox: LinearLayout
     private val heroEndpointValueTv: TextView
     private val heroEndpointHintTv: TextView
+    private val heroIpv6Pill: TextView
+    private val heroTunnelBox: LinearLayout
+    private val heroTunnelValueTv: TextView
+    private val heroTunnelHintTv: TextView
+    private val heroTunnelStatusPill: TextView
+    private val heroConfigPublicPill: TextView
     private val heroErrorTv: TextView
     private val heroConsoleBtn: GlassButton
     private val heroStopBtn: GlassButton
@@ -225,6 +236,64 @@ class ServersTabView(
         epTextCol.addView(heroEndpointHintTv, lpWrap(topDp = 2))
         heroEndpointBox.addView(epTextCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         heroInner.addView(heroEndpointBox, lpMatchWrap(topDp = 12))
+
+        // Public IPv6 direct-connect badge (visible when device has global unicast IPv6)
+        heroIpv6Pill = makePillTag(context, "公网 IPv6", CraftThemeColors.cyan(isDark), isDark).apply {
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            setOnClickListener {
+                val ipv6 = cachedPublicIpv6 ?: return@setOnClickListener
+                val formatted = NetworkUtils.formatHostPort(ipv6, currentRuntime.port)
+                host.copyToClipboard("公网 IPv6 地址", formatted)
+            }
+        }
+        heroInner.addView(heroIpv6Pill, lpMatchWrap(topDp = 8))
+
+        // Active Public Tunnel strip (visible when tunnel is STARTING or CONNECTED)
+        heroTunnelBox = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(12.dp(context), 10.dp(context), 12.dp(context), 10.dp(context))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val pub = currentTunnelState.publicAddress.trim()
+                if (pub.isNotEmpty()) {
+                    host.copyToClipboard("公网穿透地址", pub)
+                } else {
+                    host.openTunnelLogsDialog()
+                }
+            }
+        }
+        val tunnelTextCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        heroTunnelValueTv = makeGlassLabel(context, "", sizeSp = 13.5f, bold = true, maxLines = 1).apply {
+            typeface = Typeface.MONOSPACE
+        }
+        heroTunnelHintTv = makeGlassLabel(context, "公网穿透地址 · 点击复制给外网好友", sizeSp = 11.5f, maxLines = 1)
+        tunnelTextCol.addView(heroTunnelValueTv)
+        tunnelTextCol.addView(heroTunnelHintTv, lpWrap(topDp = 2))
+        heroTunnelStatusPill = makePillTag(context, "已穿透", CraftThemeColors.emerald(isDark), isDark)
+        heroTunnelBox.addView(
+            tunnelTextCol,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = 8.dp(context)
+            },
+        )
+        heroTunnelBox.addView(heroTunnelStatusPill)
+        heroInner.addView(heroTunnelBox, lpMatchWrap(topDp = 8))
+
+        // Compact pill when tunnel is stopped, letting user jump to public-access setup
+        heroConfigPublicPill = makePillTag(context, "配置公网联机（IPv6 / FRP / NPS）→", CraftThemeColors.purple(isDark), isDark).apply {
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { host.switchTab(3) }
+        }
+        heroInner.addView(heroConfigPublicPill, lpWrap(topDp = 8))
 
         // Error hint banner (visible only on error)
         heroErrorTv = makeGlassLabel(context, "", sizeSp = 12.5f, maxLines = 3).apply {
@@ -464,6 +533,23 @@ class ServersTabView(
                 syncInstanceJreBadges()
             }
         }
+        scope.launch {
+            app.tunnelManager.runtimeState.collectLatest { tunnelState ->
+                currentTunnelState = tunnelState
+                updateHeroPublicAccessViews()
+            }
+        }
+        refreshPublicIpv6Async()
+    }
+
+    private fun refreshPublicIpv6Async() {
+        uiScope?.launch {
+            val ipv6 = withContext(Dispatchers.IO) {
+                NetworkUtils.getActivePublicIpv6Address()
+            }
+            cachedPublicIpv6 = ipv6
+            updateHeroPublicAccessViews()
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -497,6 +583,8 @@ class ServersTabView(
         }
         epBg.setColor(CraftThemeColors.chipSurface(isDark))
         epBg.setStroke(1.dp(context), withAlpha(CraftThemeColors.emerald(isDark), if (isDark) 0.35f else 0.28f))
+
+        updateHeroPublicAccessTheme(isDark)
 
         heroConsoleBtn.tintColor = CraftThemeColors.cyan(isDark)
         heroStopBtn.tintColor = CraftThemeColors.amber(isDark)
@@ -593,6 +681,56 @@ class ServersTabView(
             View.GONE
         }
         heroKillBtn.visibility = if (state.status.isActive) View.VISIBLE else View.GONE
+        updateHeroPublicAccessViews()
+    }
+
+    private fun updateHeroPublicAccessTheme(dark: Boolean) {
+        updatePillTag(heroIpv6Pill, CraftThemeColors.cyan(dark), dark)
+        updatePillTag(heroConfigPublicPill, CraftThemeColors.purple(dark), dark)
+
+        val tunnelColor = CraftThemeColors.tunnelStatusColor(currentTunnelState.status, dark)
+        heroTunnelValueTv.setTextColor(tunnelColor)
+        heroTunnelHintTv.setTextColor(CraftThemeColors.textMuted(dark))
+        updatePillTag(heroTunnelStatusPill, tunnelColor, dark)
+
+        val tunnelBg = (heroTunnelBox.background as? GradientDrawable) ?: GradientDrawable().also {
+            it.cornerRadius = 14f.dpF(context)
+            heroTunnelBox.background = it
+        }
+        tunnelBg.setColor(withAlpha(tunnelColor, if (dark) 0.14f else 0.10f))
+        tunnelBg.setStroke(1.dp(context), withAlpha(tunnelColor, if (dark) 0.42f else 0.32f))
+    }
+
+    private fun updateHeroPublicAccessViews() {
+        val ipv6 = cachedPublicIpv6
+        if (!ipv6.isNullOrBlank()) {
+            heroIpv6Pill.visibility = View.VISIBLE
+            heroIpv6Pill.text = "公网 IPv6 直连 · ${NetworkUtils.formatHostPort(ipv6, currentRuntime.port)} · 复制"
+        } else {
+            heroIpv6Pill.visibility = View.GONE
+        }
+
+        val t = currentTunnelState
+        if (t.status == TunnelStatus.CONNECTED || t.status == TunnelStatus.STARTING) {
+            heroTunnelBox.visibility = View.VISIBLE
+            heroConfigPublicPill.visibility = View.GONE
+            val addrText = t.publicAddress.trim()
+            heroTunnelValueTv.text = if (addrText.isNotEmpty()) {
+                "${t.profileName.ifBlank { "公网穿透" }} · $addrText"
+            } else {
+                "${t.profileName.ifBlank { "公网穿透" }}（端口 ${t.localPort}）"
+            }
+            heroTunnelHintTv.text = if (addrText.isNotEmpty()) {
+                "公网穿透已开启 · 点击一键复制给外网好友"
+            } else {
+                "点击查看穿透客户端实时日志"
+            }
+            heroTunnelStatusPill.text = CraftThemeColors.tunnelStatusLabel(t.status)
+            updateHeroPublicAccessTheme(isDark)
+        } else {
+            heroTunnelBox.visibility = View.GONE
+            heroConfigPublicPill.visibility = View.VISIBLE
+        }
     }
 
     private fun syncUptimeTicker(state: ServerRuntimeState) {

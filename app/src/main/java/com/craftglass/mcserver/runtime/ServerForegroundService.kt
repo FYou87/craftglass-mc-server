@@ -39,6 +39,9 @@ object ServerServiceBridge {
     @Volatile
     var lastSnapshot: NotificationSnapshot = NotificationSnapshot(status = ServerStatus.STOPPED)
 
+    @Volatile
+    var activeTunnelAddress: String? = null
+
     data class NotificationSnapshot(
         val serverName: String = "Minecraft 服务端",
         val status: ServerStatus = ServerStatus.STARTING,
@@ -55,6 +58,16 @@ object ServerServiceBridge {
         lastSnapshot = snapshot
         onNotificationUpdate?.invoke(snapshot)
         return seq
+    }
+
+    fun publishTunnelAddress(publicAddress: String?) {
+        val normalized = publicAddress?.trim()?.takeIf { it.isNotEmpty() }
+        if (activeTunnelAddress == normalized) return
+        activeTunnelAddress = normalized
+        val cur = lastSnapshot
+        if (cur.status.isActive) {
+            onNotificationUpdate?.invoke(cur)
+        }
     }
 
     fun requestStop() {
@@ -255,8 +268,13 @@ class ServerForegroundService : Service() {
         }
 
         val endpoint = NetworkUtils.formatLanEndpoint(snapshot.lanAddress, snapshot.port)
+        val tunnelAddr = ServerServiceBridge.activeTunnelAddress
         val contentText = when (snapshot.status) {
-            ServerStatus.RUNNING -> "局域网地址 $endpoint · 在线 ${snapshot.onlinePlayers}/${snapshot.maxPlayers}"
+            ServerStatus.RUNNING -> if (!tunnelAddr.isNullOrBlank()) {
+                "公网 $tunnelAddr · 局域网 $endpoint · 在线 ${snapshot.onlinePlayers}/${snapshot.maxPlayers}"
+            } else {
+                "局域网地址 $endpoint · 在线 ${snapshot.onlinePlayers}/${snapshot.maxPlayers}"
+            }
             ServerStatus.STARTING -> "正在加载世界与模组 · 端口 ${snapshot.port}"
             ServerStatus.STOPPING -> "正在保存区块数据并安全退出..."
             else -> "端口 ${snapshot.port}"

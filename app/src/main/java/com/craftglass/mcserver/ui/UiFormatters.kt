@@ -20,6 +20,8 @@ import com.craftglass.mcserver.model.GlassStyle
 import com.craftglass.mcserver.model.ServerInstance
 import com.craftglass.mcserver.model.ServerLoader
 import com.craftglass.mcserver.model.ServerStatus
+import com.craftglass.mcserver.model.TunnelProfile
+import com.craftglass.mcserver.model.TunnelStatus
 import dev.liquidglass.core.GlassConfig
 import dev.liquidglass.core.GlassSurface
 import dev.liquidglass.core.withAlpha
@@ -85,6 +87,12 @@ interface HostCallbacks {
 
     /** Open an external http/https URL in the user's browser cleanly. */
     fun openUrlInBrowser(url: String)
+
+    /** Open the Liquid Glass tunnel provider profile editor (create when [editProfile] is null). */
+    fun openTunnelProfileDialog(editProfile: TunnelProfile? = null)
+
+    /** Open the live monospace tunnel logs viewer dialog. */
+    fun openTunnelLogsDialog()
 }
 
 /**
@@ -164,6 +172,21 @@ object CraftThemeColors {
         ConsoleLogLevel.ERROR -> red(isDark)
         ConsoleLogLevel.COMMAND -> cyan(isDark)
         ConsoleLogLevel.SYSTEM -> emerald(isDark)
+    }
+
+    fun tunnelStatusColor(status: TunnelStatus, isDark: Boolean): Int = when (status) {
+        TunnelStatus.CONNECTED -> emerald(isDark)
+        TunnelStatus.STARTING, TunnelStatus.STOPPING -> amber(isDark)
+        TunnelStatus.ERROR -> red(isDark)
+        TunnelStatus.STOPPED -> textMuted(isDark)
+    }
+
+    fun tunnelStatusLabel(status: TunnelStatus): String = when (status) {
+        TunnelStatus.STOPPED -> "未连接"
+        TunnelStatus.STARTING -> "连接中"
+        TunnelStatus.CONNECTED -> "已穿透"
+        TunnelStatus.STOPPING -> "停止中"
+        TunnelStatus.ERROR -> "异常"
     }
 }
 

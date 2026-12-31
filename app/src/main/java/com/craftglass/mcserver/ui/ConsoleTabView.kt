@@ -26,6 +26,8 @@ import com.craftglass.mcserver.model.ConsoleLogLevel
 import com.craftglass.mcserver.model.ServerInstance
 import com.craftglass.mcserver.model.ServerRuntimeState
 import com.craftglass.mcserver.model.ServerStatus
+import com.craftglass.mcserver.model.TunnelRuntimeState
+import com.craftglass.mcserver.model.TunnelStatus
 import com.craftglass.mcserver.runtime.NetworkUtils
 import dev.liquidglass.components.GlassBadge
 import dev.liquidglass.components.GlassButton
@@ -85,7 +87,9 @@ class ConsoleTabView(
     private var currentDark = GlassConfig.isDark
 
     private var latestRuntimeState: ServerRuntimeState = ServerRuntimeState.IDLE
+    private var latestTunnelState: TunnelRuntimeState = TunnelRuntimeState.IDLE
     private var cachedLanIp: String? = null
+    private var cachedPublicIpv6: String? = null
     private var installedInstances: List<ServerInstance> = emptyList()
     private var selectedIdleInstanceId: String? = null
     private var rawConsoleLines: List<ConsoleLine> = emptyList()
@@ -113,6 +117,7 @@ class ConsoleTabView(
     private lateinit var serverMetaText: TextView
     private lateinit var statusBadge: GlassBadge
     private lateinit var lanPill: TextView
+    private lateinit var publicEndpointPill: TextView
     private lateinit var playersPill: TextView
     private lateinit var uptimePill: TextView
     private lateinit var errorBannerText: TextView
@@ -303,6 +308,26 @@ class ConsoleTabView(
                 }
             }
         }
+        publicEndpointPill = makePillTag(context, "", CraftThemeColors.emerald(currentDark), currentDark).apply {
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                glassHapticClick()
+                val tunnel = latestTunnelState
+                if (tunnel.status == TunnelStatus.CONNECTED && tunnel.publicAddress.isNotBlank()) {
+                    host.copyToClipboard("公网穿透联机地址", tunnel.publicAddress)
+                } else {
+                    val ip6 = cachedPublicIpv6
+                    if (!ip6.isNullOrBlank()) {
+                        val activeInst = installedInstances.firstOrNull { it.id == latestRuntimeState.instanceId }
+                        val displayInst = if (latestRuntimeState.status.isActive) activeInst else (activeInst ?: resolveSelectedIdleInstance())
+                        val port = displayInst?.port ?: latestRuntimeState.port
+                        host.copyToClipboard("公网 IPv6 直连地址", NetworkUtils.formatHostPort(ip6, port))
+                    }
+                }
+            }
+        }
         playersPill = makePillTag(context, "在线 0/20", CraftThemeColors.emerald(currentDark), currentDark).apply {
             isClickable = true
             isFocusable = true
@@ -321,6 +346,12 @@ class ConsoleTabView(
 
         metricsRow.addView(
             lanPill,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = 6.dp(context)
+            },
+        )
+        metricsRow.addView(
+            publicEndpointPill,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = 6.dp(context)
             },
@@ -788,6 +819,7 @@ class ConsoleTabView(
         val lanIp = state.lanAddress ?: cachedLanIp
         val port = displayInst?.port ?: state.port
         lanPill.text = "⧉ ${NetworkUtils.formatLanEndpoint(lanIp, port)}"
+        refreshPublicEndpointPill(port)
         playersPill.text = "在线 ${state.onlinePlayers.size}/${state.maxPlayers}"
 
         val startedAt = state.startedAtMs
@@ -835,6 +867,26 @@ class ConsoleTabView(
 
         sendCommandBtn.isEnabled = isActive
         syncUptimeTicker()
+    }
+
+    private fun refreshPublicEndpointPill(port: Int) {
+        val tunnel = latestTunnelState
+        val ip6 = cachedPublicIpv6
+        when {
+            tunnel.status == TunnelStatus.CONNECTED && tunnel.publicAddress.isNotBlank() -> {
+                publicEndpointPill.text = "⧉ 公网：${tunnel.publicAddress}"
+                updatePillTag(publicEndpointPill, CraftThemeColors.emerald(currentDark), currentDark)
+                publicEndpointPill.visibility = View.VISIBLE
+            }
+            !ip6.isNullOrBlank() -> {
+                publicEndpointPill.text = "⧉ IPv6：${NetworkUtils.formatHostPort(ip6, port)}"
+                updatePillTag(publicEndpointPill, CraftThemeColors.purple(currentDark), currentDark)
+                publicEndpointPill.visibility = View.VISIBLE
+            }
+            else -> {
+                publicEndpointPill.visibility = View.GONE
+            }
+        }
     }
 
     private fun syncUptimeTicker() {
@@ -951,9 +1003,18 @@ class ConsoleTabView(
         viewScope = scope
 
         scope.launch {
-            val ip = withContext(Dispatchers.IO) { NetworkUtils.getActiveLanIpv4Address() }
-            if (ip != cachedLanIp) {
-                cachedLanIp = ip
+            val (ip4, ip6) = withContext(Dispatchers.IO) {
+                NetworkUtils.getActiveLanIpv4Address() to NetworkUtils.getActivePublicIpv6Address()
+            }
+            if (ip4 != cachedLanIp || ip6 != cachedPublicIpv6) {
+                cachedLanIp = ip4
+                cachedPublicIpv6 = ip6
+                refreshStatusCard()
+            }
+        }
+        scope.launch {
+            app.tunnelManager.runtimeState.collect { tunnel ->
+                latestTunnelState = tunnel
                 refreshStatusCard()
             }
         }
@@ -993,6 +1054,9 @@ class ConsoleTabView(
         noServerHintText.setTextColor(CraftThemeColors.textSecondary(isDark))
         statusBadge.tintColor = CraftThemeColors.statusColor(latestRuntimeState.status, isDark)
         updatePillTag(lanPill, CraftThemeColors.cyan(isDark), isDark)
+        val activeInst = installedInstances.firstOrNull { it.id == latestRuntimeState.instanceId }
+        val displayInst = if (latestRuntimeState.status.isActive) activeInst else (activeInst ?: resolveSelectedIdleInstance())
+        refreshPublicEndpointPill(displayInst?.port ?: latestRuntimeState.port)
         updatePillTag(playersPill, CraftThemeColors.emerald(isDark), isDark)
         updatePillTag(uptimePill, CraftThemeColors.purple(isDark), isDark)
 
