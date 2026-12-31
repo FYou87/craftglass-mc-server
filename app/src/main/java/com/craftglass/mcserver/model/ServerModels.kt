@@ -74,6 +74,8 @@ data class ServerInstance(
     val maxRamMb: Int = 1536,
     val port: Int = 25565,
     val autoRestart: Boolean = false,
+    /** Nullable for Gson backward compatibility with pre-v1.0.5 `instances.json`; `null` defaults to enabled. */
+    val enableIpv6: Boolean? = true,
     val createdAt: Long = System.currentTimeMillis(),
     val lastPlayedAt: Long? = null,
     val directoryPath: String = "",
@@ -81,6 +83,8 @@ data class ServerInstance(
     val customJvmArgs: List<String> = emptyList(),
 ) {
     fun requiredJreVersion(): JreVersion = JreVersion.fromMajor(requiredJavaVersion)
+
+    fun isIpv6Enabled(): Boolean = enableIpv6 != false
 }
 
 data class ServerRuntimeState(

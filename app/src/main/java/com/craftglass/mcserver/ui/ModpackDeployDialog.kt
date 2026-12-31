@@ -167,6 +167,7 @@ private class DeployDialogOverlay(
     private var selectedLocalMcVersion: String = "1.21.1"
     private var selectedMaxRamMb: Int = 1536
     private var selectedAutoEula: Boolean = true
+    private var selectedEnableIpv6: Boolean = true
 
     private var lastSpeedTimeMs: Long = 0L
     private var lastSpeedBytes: Long = 0L
@@ -193,6 +194,7 @@ private class DeployDialogOverlay(
     private lateinit var ramValueLabel: TextView
     private lateinit var ramSlider: GlassSlider
     private lateinit var eulaSwitch: GlassSwitch
+    private lateinit var ipv6Switch: GlassSwitch
     private lateinit var jreHintLabel: TextView
     private lateinit var startInstallButton: GlassButton
     private var versionLoadingRow: LinearLayout? = null
@@ -683,6 +685,39 @@ private class DeployDialogOverlay(
         }
         eulaRow.addView(eulaSwitch)
         box.addView(eulaRow)
+
+        // IPv6 dual-stack switch
+        val ipv6Row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 2.dp(context), 0, 6.dp(context))
+        }
+        val ipv6TextCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        ipv6TextCol.addView(
+            makeGlassLabel(
+                context = context,
+                text = "启用 IPv6 双栈监听",
+                sizeSp = 14f,
+                bold = true,
+                color = CraftThemeColors.textPrimary(isDark),
+            ),
+        )
+        ipv6TextCol.addView(
+            makeGlassLabel(
+                context = context,
+                text = "开启后同时支持 IPv6 公网直连与 IPv4 局域网联机",
+                sizeSp = 11.5f,
+                color = CraftThemeColors.textMuted(isDark),
+            ).apply { setPadding(0, 2.dp(context), 0, 0) },
+        )
+        ipv6Row.addView(ipv6TextCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        ipv6Switch = GlassSwitch(context).apply {
+            activeColor = CraftThemeColors.cyan(isDark)
+            setCheckedImmediate(selectedEnableIpv6)
+            onCheckedChanged = { selectedEnableIpv6 = it }
+        }
+        ipv6Row.addView(ipv6Switch)
+        box.addView(ipv6Row)
 
         // JRE readiness hint
         jreHintLabel = makeGlassLabel(
@@ -1232,7 +1267,7 @@ private class DeployDialogOverlay(
             isInstalling = false
 
             if (result.isSuccess) {
-                val created = result.getOrThrow()
+                val created = result.getOrThrow().copy(enableIpv6 = selectedEnableIpv6)
                 val saved = app.serverRepo.saveInstance(created)
                 installedInstance = saved
                 onInstalled?.invoke(saved)

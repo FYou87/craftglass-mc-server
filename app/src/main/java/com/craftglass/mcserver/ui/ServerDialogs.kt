@@ -111,6 +111,7 @@ object ServerDialogs {
         var allowNether = props.allowNether
         var whiteList = props.whiteList
         var autoRestart = instance.autoRestart
+        var enableIpv6 = instance.isIpv6Enabled()
 
         val scroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
@@ -272,6 +273,15 @@ object ServerDialogs {
         content.addView(
             makeSwitchRow(
                 activity,
+                title = "启用 IPv6 双栈监听",
+                subtitle = "开启后同时监听 IPv6 ([::]) 与 IPv4，支持公网 IPv6 直连；关闭则仅监听 IPv4",
+                checked = enableIpv6,
+                isDark = isDark,
+            ) { enableIpv6 = it }
+        )
+        content.addView(
+            makeSwitchRow(
+                activity,
                 title = "异常退出自动重启",
                 subtitle = "发生崩溃时自动重新拉起（内置防循环保护）",
                 checked = autoRestart,
@@ -298,6 +308,7 @@ object ServerDialogs {
                         appendLine("加载器：${instance.loader.displayName} ${instance.loaderVersion}".trim())
                         appendLine("启动模式：${instance.launchMode.name}")
                         appendLine("目标文件：${instance.argsFilePath ?: instance.jarFileName}")
+                        appendLine("网络监听：${if (enableIpv6) "IPv4 + IPv6 双栈 ([::])" else "仅 IPv4 (0.0.0.0)"}")
                         appendLine("所需 Java：${instance.requiredJreVersion().displayName}")
                         append("目录：${instance.directoryPath}")
                     },
@@ -346,6 +357,7 @@ object ServerDialogs {
                                 maxRamMb = selectedMaxRam,
                                 port = parsedPort,
                                 autoRestart = autoRestart,
+                                enableIpv6 = enableIpv6,
                             )
                         }
                     }

@@ -70,7 +70,9 @@ class ServerLaunchCommandBuilderTest {
         assertTrue(spec.command.contains("-XX:+UseG1GC"))
         assertTrue(spec.command.contains("-XX:G1HeapRegionSize=4M"))
         assertTrue(spec.command.contains("-XX:+PerfDisableSharedMem"))
-        assertTrue(spec.command.contains("-Djava.net.preferIPv4Stack=true"))
+        assertTrue(spec.command.contains("-Djava.net.preferIPv4Stack=false"))
+        assertTrue(spec.command.contains("-Djava.net.preferIPv6Addresses=false"))
+        assertFalse(spec.command.contains("-Djava.net.preferIPv4Stack=true"))
         assertTrue(spec.command.contains("-Djava.io.tmpdir=${tmpDir.absolutePath}"))
         assertTrue(spec.command.contains("-Dusing.aikars.flags=true"))
         // Must avoid AlwaysPreTouch on mobile to prevent Android LMK OOM kills
@@ -372,5 +374,51 @@ class ServerLaunchCommandBuilderTest {
         val msg = result.exceptionOrNull()?.message.orEmpty()
         assertTrue("Expected tail error marker in message, got: $msg", msg.contains("FATAL_TAIL_MARKER"))
         assertTrue("Expected late line #2500 in tail, got: $msg", msg.contains("Processing entry #2500"))
+    }
+
+    @Test
+    fun ipv6ToggleControlsDualStackAndIpv4OnlyJvmFlags() {
+        val (jreHome, javaBin) = createMockJre()
+        val serverDir = File(tempFolder.root, "servers/ipv6test").apply { mkdirs() }
+        File(serverDir, "server.jar").writeText("jar")
+
+        val base = ServerInstance(
+            id = "ipv6test",
+            name = "IPv6 Toggle Test",
+            mcVersion = "1.21.1",
+            loader = ServerLoader.PAPER,
+            jarFileName = "server.jar",
+        )
+
+        // Default & legacy Gson null -> dual-stack enabled
+        val legacyNullSpec = ServerLaunchCommandBuilder.buildLaunchSpec(
+            instance = base.copy(enableIpv6 = null),
+            javaBinary = javaBin,
+            jreHome = jreHome,
+            serverDir = serverDir,
+        ).getOrThrow()
+        assertTrue(legacyNullSpec.command.contains("-Djava.net.preferIPv4Stack=false"))
+        assertTrue(legacyNullSpec.command.contains("-Djava.net.preferIPv6Addresses=false"))
+        assertFalse(legacyNullSpec.command.contains("-Djava.net.preferIPv4Stack=true"))
+
+        // Explicitly disabled -> IPv4-only stack
+        val ipv4OnlySpec = ServerLaunchCommandBuilder.buildLaunchSpec(
+            instance = base.copy(enableIpv6 = false),
+            javaBinary = javaBin,
+            jreHome = jreHome,
+            serverDir = serverDir,
+        ).getOrThrow()
+        assertTrue(ipv4OnlySpec.command.contains("-Djava.net.preferIPv4Stack=true"))
+        assertFalse(ipv4OnlySpec.command.contains("-Djava.net.preferIPv4Stack=false"))
+
+        // Explicit custom JVM arg overrides toggle without conflicting duplicate
+        val customOverrideSpec = ServerLaunchCommandBuilder.buildLaunchSpec(
+            instance = base.copy(enableIpv6 = true, customJvmArgs = listOf("-Djava.net.preferIPv4Stack=true")),
+            javaBinary = javaBin,
+            jreHome = jreHome,
+            serverDir = serverDir,
+        ).getOrThrow()
+        assertTrue(customOverrideSpec.command.contains("-Djava.net.preferIPv4Stack=true"))
+        assertFalse(customOverrideSpec.command.contains("-Djava.net.preferIPv4Stack=false"))
     }
 }

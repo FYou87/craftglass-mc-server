@@ -134,6 +134,7 @@ object ServerLaunchCommandBuilder {
         maxRamMb: Int,
         tempDir: File,
         customJvmArgs: List<String> = emptyList(),
+        enableIpv6: Boolean = true,
     ): List<String> {
         val safeMin = minRamMb.coerceIn(256, 8192)
         val safeMax = maxRamMb.coerceIn(safeMin, 12288)
@@ -156,11 +157,24 @@ object ServerLaunchCommandBuilder {
             "-XX:+PerfDisableSharedMem",
             "-Djava.awt.headless=true",
             "-Dfile.encoding=UTF-8",
-            "-Djava.net.preferIPv4Stack=true",
             "-Djava.io.tmpdir=${tempDir.absolutePath}",
             "-Dterminal.jline=false",
             "-Djline.terminal=jline.UnsupportedTerminal",
         )
+
+        val userSpecifiedIpStack = customJvmArgs.any { it.trim().startsWith("-Djava.net.preferIPv4Stack=") }
+        if (!userSpecifiedIpStack) {
+            if (enableIpv6) {
+                // Dual-stack AF_INET6 socket ([::]:port) accepts both IPv4 and IPv6 clients on Linux/Android,
+                // while preferIPv6Addresses=false keeps outbound auth/mod HTTP requests IPv4-first.
+                flags.add("-Djava.net.preferIPv4Stack=false")
+                if (customJvmArgs.none { it.trim().startsWith("-Djava.net.preferIPv6Addresses=") }) {
+                    flags.add("-Djava.net.preferIPv6Addresses=false")
+                }
+            } else {
+                flags.add("-Djava.net.preferIPv4Stack=true")
+            }
+        }
 
         for (arg in customJvmArgs) {
             val trimmed = arg.trim()
@@ -254,6 +268,7 @@ object ServerLaunchCommandBuilder {
             maxRamMb = instance.maxRamMb,
             tempDir = tempDir,
             customJvmArgs = instance.customJvmArgs,
+            enableIpv6 = instance.isIpv6Enabled(),
         )
         val env = buildJreEnvironment(
             jreHome = jreHome,
