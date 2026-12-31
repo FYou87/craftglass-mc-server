@@ -960,8 +960,10 @@ class TunnelManager internal constructor(
             """(?i)(\[E\]|\bERROR\b|\bFATAL\b|failed|error:|refused|invalid|denied)"""
         )
 
+        // Keep ':' away from '[' and ']' inside character classes so Android ICU PatternNative
+        // never misinterprets '[:' or ':]' as a POSIX Unicode property expression.
         private val AUTO_ADDR_REGEX = Regex(
-            """(?i)(?:remote(?:_addr|\s+address)?|public\s+address|连接地址|公网地址)\s*[:=：]\s*([A-Za-z0-9.\-\[\]:]+:\d{2,5})"""
+            """(?i)(?:remote(?:_addr|\s+address)?|public\s+address|连接地址|公网地址)\s*[=:：]\s*((?:\[[0-9:A-Fa-f]+\]|[A-Za-z0-9.-]+):\d{2,5})"""
         )
 
         fun computeDisplayPublicAddress(profile: TunnelProfile): String {

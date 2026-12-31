@@ -218,6 +218,12 @@ class TunnelManagerTest {
         assertEquals(TunnelStatus.CONNECTED, withAddr.detectedStatus)
         assertEquals("play.example.com:25588", withAddr.detectedPublicAddress)
 
+        val withIpv6Addr = TunnelManager.parseLogLineForState(
+            "[I] Tunnel started remote_addr=[240e:390:1234::1]:25565"
+        )
+        assertEquals(TunnelStatus.CONNECTED, withIpv6Addr.detectedStatus)
+        assertEquals("[240e:390:1234::1]:25565", withIpv6Addr.detectedPublicAddress)
+
         val authErr = TunnelManager.parseLogLineForState(
             "2026/12/31 11:20:02 [E] [service.go:299] login to server failed: token in login doesn't match token from configuration"
         )
